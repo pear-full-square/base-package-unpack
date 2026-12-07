@@ -39,8 +39,7 @@ runtime plane's done.
   (`base-request-read-only`), written into the runtime plane's done
   folder, committed with the folders: the history starts at the first
   step and reads as commands done.
-- **A listed package's own unpacking**, invoked by it from its own copy:
-  not built yet.
+
 
 ## Tests
 
