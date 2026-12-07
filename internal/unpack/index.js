@@ -32,9 +32,11 @@ const CONFIG = '.layer.json'
 // The list: a package's mrepo/packages/.layer.json, not a layer.
 const LIST = 'packages'
 const AUTHOR = { name: 'base-package-unpack', email: 'base-package-unpack@localhost' }
-// How long the runtime is waited for, in ms.
+// How long, in ms: its runtime waited for, ready (unpack's ready, by
+// default) and stopped; its lock's file read again for a live pid.
 const READY = 30000
 const STOPPED = 10000
+const NAMED = 2000
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -60,11 +62,28 @@ const signal = (pid, name) => {
   // catch: ended meanwhile: nothing to signal
   try { os.kill(pid, name) } catch {}
 }
+// The pid a lock's file names: 0 when none.
+function pidIn (file) {
+  // catch: the file gone meanwhile: none
+  try { return Number(readFileSync(file, 'utf8').trim()) || 0 } catch { return 0 }
+}
+// The pid to stop: the one its lock's file names while the lock is held,
+// alive; none, or one not alive (an earlier runtime's, its own not yet
+// written), read again, at most NAMED ms; else the one started.
+async function named (file, started) {
+  for (const end = Date.now() + NAMED; held(file);) {
+    const pid = pidIn(file)
+    if (Number.isInteger(pid) && pid > 0 && alive(pid)) return pid
+    if (Date.now() >= end) break
+    await sleep(100)
+  }
+  return started
+}
 // A runtime left running stopped: SIGTERM to the pid its lock names (else
 // the one started), until its lock is free and it is gone; then SIGKILL.
 async function stopIt (dir, started) {
   const file = join(dir, LOCK)
-  const pid = held(file) ? Number(readFileSync(file, 'utf8').trim()) || started : started
+  const pid = await named(file, started)
   signal(pid, 'SIGTERM')
   for (const end = Date.now() + STOPPED; Date.now() < end && (held(file) || alive(pid));) await sleep(100)
   if (held(file) || alive(pid)) signal(pid, 'SIGKILL')
@@ -129,11 +148,13 @@ async function treeOf (backend, folder) {
 }
 
 // The records of runtime/done committed after an offset: [record...], read
-// from the branch (an earlier run's do not count).
-async function committedAfter (dir, after) {
+// from the branch (an earlier run's do not count), at the depth of the done
+// folder's buckets (a stream's, as the runtime's checkpoint reads them).
+async function committedAfter (dir, done, after) {
   const repo = openRepo(p2pgitBackend(join(dir, '.git'), { fs }))
+  const depth = done.buckets.map(() => '*').join('/')
   const out = []
-  for (const [p] of await repo.select(`/${DONE}/*/*/*`)) {
+  for (const [p] of await repo.select(`/${DONE}/${depth}/*`)) {
     const name = p.slice(p.lastIndexOf('/') + 1).replace(/\.json$/, '')
     if (isOffset(name) && Number(name) > after) out.push(JSON.parse((await repo.read(p)).toString()))
   }
@@ -148,7 +169,8 @@ async function committedAfter (dir, after) {
 //   bare         the Bare the runtime is started with
 //   print        a line of standard output: a step done
 //   printError   a line of standard error: a failure, its why last
-export async function unpack ({ pkg, dir, from, bare, print, printError }) {
+//   ready        how long its runtime is waited for, in ms (30 s)
+export async function unpack ({ pkg, dir, from, bare, print, printError, ready = READY }) {
   // deployed already: its runtime running (its lock held): nothing changed
   if (held(join(dir, LOCK))) {
     print('Deployed already: its runtime running.')
@@ -259,9 +281,9 @@ export async function unpack ({ pkg, dir, from, bare, print, printError }) {
       if (r.status !== 0 || !pid) throw new Error(`its runtime not started: ${bare} ${bundle} ${dir}`)
       // ready: a runtime/start committed after this deploy's commit, read
       // from the branch; its pid gone first, or the bound passed: failed
-      for (const end = Date.now() + READY; ;) {
+      for (const end = Date.now() + ready; ;) {
         // catch: the branch read while the runtime writes it: read again
-        const records = await committedAfter(dir, committed).catch(() => [])
+        const records = await committedAfter(dir, done, committed).catch(() => [])
         if (records.some(x => x.value?.command === 'runtime/start' && x.value?.returned?.status === 'done')) break
         const gone = !alive(pid)
         if (gone || Date.now() >= end) {
@@ -269,7 +291,7 @@ export async function unpack ({ pkg, dir, from, bare, print, printError }) {
           // its own why: its last failed record in the folder, after this deploy's commit
           const failed = done.list({ after: committed }).map(o => done.read(o)).find(x => x.value?.returned?.status === 'failed')
           const said = failed ? `, saying: ${failed.value.returned.message}` : ', saying nothing'
-          throw new Error(gone ? `its runtime ended before it was ready, pid ${pid}${said}` : `its runtime not ready in ${READY / 1000} s, pid ${pid}: stopped${said}`)
+          throw new Error(gone ? `its runtime ended before it was ready, pid ${pid}${said}` : `its runtime not ready in ${ready / 1000} s, pid ${pid}: stopped${said}`)
         }
         await sleep(100)
       }

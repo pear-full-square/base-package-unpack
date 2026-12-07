@@ -3,7 +3,8 @@
 // list naming haiccing/base-runtime-minimal and itself, and a stand-in
 // runtime bundle under that name, made here with bare-bundle, its main
 // importing a fixture (test/fixtures/): one that takes the lock and commits
-// a real record, one that fails saying why; or a main that dies at once.
+// a real record, one that fails saying why, one that takes the lock and
+// never commits; or a main that dies at once.
 // Each runtime started is stopped, nothing left running.
 import test from 'brittle'
 import Bundle from 'bare-bundle'
@@ -59,10 +60,10 @@ function workWith ({ runtime = 'runtime', list = [RUNTIME, PKG], layers = {} } =
 }
 
 // The unpacking: its exit code, its lines.
-async function unpacked ({ dir, from }) {
+async function unpacked ({ dir, from, ready }) {
   const out = []
   const err = []
-  const code = await unpack({ pkg: PKG, dir, from, bare: os.execPath(), print: l => out.push(l), printError: l => err.push(l) })
+  const code = await unpack({ pkg: PKG, dir, from, bare: os.execPath(), print: l => out.push(l), printError: l => err.push(l), ready })
   return { code, out, err }
 }
 
@@ -94,6 +95,13 @@ function held (dir) {
   if (!existsSync(file)) return false
   const fd = openSync(file, 'r+')
   try { if (!fsx.tryLock(fd)) return true; fsx.unlock(fd); return false } finally { closeSync(fd) }
+}
+// A process there and not ended (a zombie, ended).
+function alive (pid) {
+  // catch: no such process
+  try { os.kill(pid, 0) } catch { return false }
+  // catch: gone meanwhile (Linux: its state there)
+  try { return readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '')[0] !== 'Z' } catch { return false }
 }
 async function stopped (dir) {
   if (!held(dir)) return
@@ -230,6 +238,27 @@ test('a runtime that dies at once: failed at unpack/start in under the bound, sa
       await stopped(dir)
       rmSync(work, { recursive: true, force: true })
     }
+  }
+})
+
+test('a runtime that takes its lock and never commits: failed at unpack/start in about the bound given, saying nothing; the runtime left running stopped', { timeout: 60000 }, async (t) => {
+  const { work, dir, from } = workWith({ runtime: 'holds' })
+  try {
+    const began = Date.now()
+    const r = await unpacked({ dir, from, ready: 3000 })
+    const ms = Date.now() - began
+    t.is(r.code, 1, 'exit 1')
+    t.ok(ms >= 3000 && ms < 10000, `failed in about the bound, 3 s (${ms} ms)`)
+    const why = r.err.at(-1) ?? ''
+    t.ok(/^Failed at unpack\/start: its runtime not ready in 3 s, pid \d+: stopped, saying nothing$/.test(why), `its why: ${why}`)
+    const last = inFolder(dir).at(-1)
+    t.alike([last.value.command, last.value.returned.status, last.value.returned.message], ['unpack/start', 'failed', why], 'its record: unpack/start, failed, its why')
+    t.absent(held(dir), 'its lock free')
+    const pid = Number(why.match(/pid (\d+)/)?.[1])
+    t.absent(alive(pid), `the runtime, pid ${pid}: stopped`)
+  } finally {
+    await stopped(dir)
+    rmSync(work, { recursive: true, force: true })
   }
 })
 

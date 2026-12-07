@@ -10,13 +10,14 @@ the runtime plane's done, a line printed as it completes.
 
 ## Signature
 
-`unpack({ pkg, dir, from, bare, print, printError })`
+`unpack({ pkg, dir, from, bare, print, printError, ready })`
 
 - `pkg`: the package unpacking itself, `<org>/<package>`.
 - `dir`: the deployment's folder, absolute, `<work>/mrepos/<unique URI>/`.
 - `from`: its bundle, or its folder: its list and its layers read there.
 - `bare`: the Bare its runtime is started with.
 - `print`, `printError`: a line of standard output, of standard error.
+- `ready`: how long its runtime is waited for, in ms; 30 s by default.
 
 ## Returns
 
@@ -58,12 +59,16 @@ In order (`STEPS`), each a command, a record (`base-request-read-only`'s,
    by that name (`RUNTIME`; a list without it fails here): `bare
    <bundle> <dir>`. Ready when a `runtime/start` record whose offset is
    after this deploy's `unpack/commit` record is committed on the
-   `runtime/done` branch, read from the branch; bounded, 30 s. Its pid
-   gone first, or the bound passed: failed, why said (the runtime's own,
-   from its last `failed` record in the folder), a runtime left running
-   stopped (SIGTERM, then SIGKILL). This step's own record is written
-   after readiness; the runtime's next checkpoint commits it (at the
-   latest its `runtime/stop`), or the next deploy's `unpack/commit`.
+   `runtime/done` branch, read from the branch at the depth of the done
+   folder's buckets (the stream's, as the runtime's checkpoint writes
+   them); bounded, `ready`, 30 s by default. Its pid gone first, or the
+   bound passed: failed, why said (the runtime's own, from its last
+   `failed` record in the folder), a runtime left running stopped
+   (SIGTERM, then SIGKILL, to the live pid its lock's file names, read
+   again for at most 2 s while it names none or one not alive, else the
+   pid started). This step's own record is written after readiness;
+   the runtime's next checkpoint commits it (at the latest its
+   `runtime/stop`), or the next deploy's `unpack/commit`.
 
 ## Design
 
